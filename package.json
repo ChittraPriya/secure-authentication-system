@@ -9,7 +9,10 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
-    "db:push": "prisma db push",
+    "test:int": "node scripts/test-integration.mjs",
+    "test:pg": "node scripts/test-integration.mjs --pg",
+    "db:push": "prisma db push && npm run db:constraints",
+    "db:constraints": "prisma db execute --file prisma/constraints.sql --schema prisma/schema.prisma",
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
     "email:test": "node --env-file=.env scripts/test-email.mjs"

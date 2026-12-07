@@ -1,7 +1,8 @@
 import { db } from "@/lib/db";
 import { logEvent } from "@/lib/audit";
 import { fail, json, route } from "@/lib/http";
-import { OtpError, verifyOtp } from "@/lib/otp";
+import { verifyOtpForUser } from "@/lib/lockout";
+import { OtpError } from "@/lib/otp";
 import { createSession } from "@/lib/session";
 import { otpVerifySchema } from "@/lib/validation";
 
@@ -14,9 +15,9 @@ export const POST = route("otp-verify", { limit: 20 }, async (req) => {
   }
 
   try {
-    await verifyOtp(identifier, purpose, code);
+    await verifyOtpForUser(user.id, identifier, purpose, code);
   } catch (e) {
-    if (e instanceof OtpError && user.verifiedAt) await logEvent(user.id, "OTP_FAILED", req, e.message);
+    if (e instanceof OtpError && e.kind === "INCORRECT" && user.verifiedAt) await logEvent(user.id, "OTP_FAILED", req, e.message);
     throw e;
   }
 

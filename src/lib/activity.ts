@@ -29,6 +29,7 @@ const map: Record<string, { title: string; status: string; tone: Tone; icon: Ico
   DEVICE_REPLACED: { title: "Previous session revoked", status: "Revoked", tone: "warning", icon: "devices", category: "devices" },
   LOGOUT: { title: "Signed out", status: "Ended", tone: "neutral", icon: "logout", category: "signin" },
   PROFILE_UPDATED: { title: "Profile updated", status: "Updated", tone: "neutral", icon: "user", category: "account" },
+  ACCOUNT_LOCKED: { title: "Code sign-in locked for 1 hour", status: "Locked", tone: "danger", icon: "alertCircle", category: "alerts" },
   CONTACT_ADDED: { title: "Contact method verified", status: "Verified", tone: "success", icon: "mail", category: "account" },
 };
 

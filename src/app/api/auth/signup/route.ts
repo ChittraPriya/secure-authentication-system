@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { sendOtp } from "@/lib/delivery";
 import { clientIp, fail, json, route } from "@/lib/http";
+import { assertNotLocked } from "@/lib/lockout";
 import { issueOtp } from "@/lib/otp";
 import { maskIdentifier, signupSchema } from "@/lib/validation";
 
@@ -12,6 +13,8 @@ export const POST = route("signup", { limit: 10 }, async (req) => {
   if (existing?.verifiedAt) {
     return fail("An account with this " + (input.channel === "email" ? "email" : "phone number") + " already exists. Sign in instead.", 409, { code: "ACCOUNT_EXISTS" });
   }
+
+  if (existing) await assertNotLocked(existing.id);
 
   const profile = { firstName: input.firstName, surname: input.surname, dob: input.dob };
   if (existing) await db.user.update({ where: { id: existing.id }, data: profile });

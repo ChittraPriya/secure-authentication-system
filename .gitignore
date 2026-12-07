@@ -10,3 +10,4 @@ next-env.d.ts
 .claude/settings.local.json
 SUBMISSION_EMAIL.md
 *.zip
+prisma/.pg

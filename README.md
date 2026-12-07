@@ -19,9 +19,11 @@ A modern, secure authentication app built with Next.js 15 (App Router) and TypeS
 ```bash
 npm install
 cp .env.example .env        # then set SESSION_SECRET and OTP_PEPPER to long random strings
-npx prisma db push          # creates the SQLite database
+npm run db:push             # creates the SQLite database + constraints
 npm run dev                 # http://localhost:3000
 npm test                    # unit tests (Vitest)
+npm run test:int            # integration tests on a throwaway SQLite database
+npm run test:pg             # the same tests on PostgreSQL 16 (needs Docker running)
 npm run email:test -- you@example.com   # check SMTP settings and send a test email
 ```
 
@@ -45,7 +47,8 @@ An unverified account can be re-submitted (e.g. after a typo). A verified one re
 * `POST /api/auth/otp/request` returns the **same response whether or not the account exists**, which prevents user enumeration.
 * Codes come from `crypto.randomInt`, are valid for **5 minutes**, and are **single use** (consumed atomically, so two parallel requests can't both use one code).
 * Only an **HMAC-SHA256(code + identifier + purpose, pepper)** is stored. A leaked database reveals no codes, and a hash can't be replayed for another user or purpose.
-* Codes are compared with `timingSafeEqual`. After **5 wrong attempts** the code is burned.
+* Codes are compared with `timingSafeEqual`. After **5 wrong attempts** the code is burned. The check and the increment are one statement, so parallel guesses can't get past the limit.
+* **Account lockout:** 5 wrong codes lock code sign-in for **1 hour**. The counter is on the user, so it survives a reissued code and switching between the linked email and phone. It resets on a correct code. Passkey sign-in still works during a lock. A locked account requesting a code gets the usual response but no code, so the lock doesn't reveal that the account exists.
 * There's a **30 s resend cooldown**, **5 codes per hour** per identifier, and a per-IP rate limit on every endpoint.
 * The UI has six boxes with auto-advance, paste support, SMS autofill (`autocomplete="one-time-code"`), auto-submit, and expiry/resend countdowns.
 
@@ -63,7 +66,8 @@ An unverified account can be re-submitted (e.g. after a typo). A verified one re
 Device A (active) ─────────────┐
                                │   Device B logs in
                                ▼
-  createSession() in ONE DB transaction:
+  rotateSession() in ONE DB transaction:
+     0. UPDATE users SET lastLoginAt=now WHERE id=?     ← row lock: concurrent sign-ins queue here
      1. UPDATE sessions SET revokedAt=now, reason='SIGNED_IN_ELSEWHERE', replacedBy='Safari on iPhone'
         WHERE userId=? AND revokedAt IS NULL
      2. INSERT new session for Device B
@@ -72,6 +76,7 @@ Device A heartbeat (every 5 s + on tab focus) → GET /api/session/status → "r
    → modal: "Your account was signed in on Safari on iPhone. This device has been signed out."
 ```
 * The session cookie is an HS256 JWT that holds only the session ID. **Every request validates the JWT *and* the database row**, so a still-valid token from a displaced device is rejected immediately.
+* **Concurrent sign-ins.** Step 0 makes a second sign-in for the same user wait until the first commits; it then revokes that session. On PostgreSQL's default READ COMMITTED isolation, without the lock both transactions could insert a session. As a backstop, a partial unique index (`prisma/constraints.sql`) lets the database hold at most one row with `revokedAt IS NULL` per user. `npm run test:pg` fires 10 simultaneous sign-ins 20 times and checks that exactly one session is active each time.
 * A per-browser device ID cookie tells a new device apart from the same browser signing in again. Only a real device change is logged as `DEVICE_REPLACED`.
 * The new device sees a banner naming the device it signed out.
 
@@ -83,6 +88,8 @@ The dashboard lists recent events: account created, logins (code or biometrics),
 ## Security checklist
 - Passwordless: no passwords to leak or reuse
 - OTP is HMAC-hashed with a pepper, plus expiry, attempt limits, single use, timing-safe compare
+- Account lockout for 1 hour after 5 wrong codes, across reissues and linked contacts
+- At most one active session per user, enforced by a row lock and a partial unique index
 - No user enumeration on login
 - Rate limiting per IP (all routes) and per identifier (OTP sends)
 - httpOnly, `SameSite=Lax`, `Secure`-in-production cookies, plus an Origin check on every POST (CSRF)
@@ -96,7 +103,9 @@ The dashboard lists recent events: account created, logins (code or biometrics),
 prisma/schema.prisma          User, OtpCode, Session, Passkey, SecurityEvent
 src/lib/
   otp.ts                      code generation, hashing, issue/verify with limits
-  session.ts                  single-device session creation and validation
+  session.ts                  session cookies and validation
+  session-store.ts            single-device session rotation (row lock)
+  lockout.ts                  account lockout after 5 wrong codes
   webauthn.ts                 relying-party config and challenge cookie
   delivery.ts                 SMTP / Brevo SMS / Twilio / dev-console delivery
   validation.ts               zod schemas, phone/email normalisation, age
@@ -104,11 +113,12 @@ src/lib/
 src/app/api/...               REST endpoints (signup, otp, passkey, session, logout)
 src/app/(signup|login|dashboard)  UI
 src/components/               OtpInput, OtpStep, PasskeyButtons, IdentifierField
-src/lib/__tests__/            Vitest unit tests
+src/lib/__tests__/            Vitest unit tests (integration/ needs a database)
+prisma/constraints.sql        partial unique index Prisma can't express
 ```
 
 ## Production notes
-* Change `provider` in `prisma/schema.prisma` to `postgresql` (Neon, Supabase, Railway) for serverless hosting.
+* Change `provider` in `prisma/schema.prisma` to `postgresql` (Neon, Supabase, Railway) for serverless hosting. Run `npm run db:push` (or put `prisma/constraints.sql` in your first migration) so the one-active-session index exists.
 * Set `SMTP_*` (e.g. a Gmail app password or Brevo SMTP key) and `BREVO_API_KEY` (or `TWILIO_*`) for real delivery. `DEV_SHOW_OTP` is ignored in production.
 * Replace the in-memory rate limiter with Redis (Upstash) when running more than one instance.
 * Possible next steps: push notifications to the old device (WebSocket/SSE), a "this wasn't me" email when a device is replaced, a TOTP authenticator app, and account recovery.

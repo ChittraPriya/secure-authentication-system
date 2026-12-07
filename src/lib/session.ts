@@ -5,6 +5,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { db } from "./db";
 import { describeDevice } from "./device";
 import { logEvent } from "./audit";
+import { rotateSession } from "./session-store";
 
 const SESSION_COOKIE = "ok_session";
 const DEVICE_COOKIE = "ok_device";
@@ -37,7 +38,8 @@ async function getOrSetDeviceId() {
 
 /**
  * SINGLE ACTIVE DEVICE: creating a session revokes every other live session for the user
- * in the same transaction. The old device finds out on its next request / heartbeat.
+ * (see rotateSession for how concurrent sign-ins are serialised). The old device finds out
+ * on its next request / heartbeat.
  */
 export async function createSession(userId: string, req: Request, method: "OTP" | "PASSKEY") {
   const deviceId = await getOrSetDeviceId();
@@ -45,19 +47,13 @@ export async function createSession(userId: string, req: Request, method: "OTP" 
   const deviceLabel = describeDevice(userAgent);
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? null;
 
-  const { session, displaced } = await db.$transaction(async (tx) => {
-    const active = await tx.session.findMany({ where: { userId, revokedAt: null } });
-    if (active.length) {
-      await tx.session.updateMany({
-        where: { id: { in: active.map((s) => s.id) } },
-        data: { revokedAt: new Date(), revokedReason: "SIGNED_IN_ELSEWHERE", replacedBy: deviceLabel },
-      });
-    }
-    const session = await tx.session.create({
-      data: { userId, deviceId, deviceLabel, method, ip, userAgent, expiresAt: new Date(Date.now() + SESSION_TTL_MS) },
-    });
-    const displaced = active.filter((s) => s.deviceId !== deviceId && s.expiresAt > new Date());
-    return { session, displaced };
+  const { session, displaced } = await rotateSession(userId, {
+    deviceId,
+    deviceLabel,
+    method,
+    ip,
+    userAgent,
+    expiresAt: new Date(Date.now() + SESSION_TTL_MS),
   });
 
   if (displaced.length) {

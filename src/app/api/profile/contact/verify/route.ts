@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { logEvent } from "@/lib/audit";
 import { fail, json, route } from "@/lib/http";
-import { verifyOtp } from "@/lib/otp";
+import { verifyOtpForUser } from "@/lib/lockout";
 import { requireSession } from "@/lib/session";
 import { contactVerifySchema, maskIdentifier } from "@/lib/validation";
 
@@ -12,7 +12,7 @@ export const POST = route("contact-verify", { limit: 20 }, async (req) => {
   if (!session) return fail("Please sign in first", 401);
   const { channel, identifier, code } = contactVerifySchema.parse(await req.json());
 
-  await verifyOtp(identifier, "CONTACT", code);
+  await verifyOtpForUser(session.userId, identifier, "CONTACT", code);
   try {
     await db.user.update({ where: { id: session.userId }, data: channel === "email" ? { email: identifier } : { phone: identifier } });
   } catch (e) {

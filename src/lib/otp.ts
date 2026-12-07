@@ -31,7 +31,8 @@ export function safeEqualHex(a: string, b: string) {
 }
 
 export class OtpError extends Error {
-  constructor(message: string, public status = 400, public retryAfter?: number) {
+  /** kind "INCORRECT" means a wrong code was submitted; only those count towards the account lockout. */
+  constructor(message: string, public status = 400, public retryAfter?: number, public kind?: "INCORRECT" | "LOCKED") {
     super(message);
   }
 }
@@ -87,18 +88,26 @@ export async function verifyOtp(identifier: string, purpose: OtpPurpose, code: s
 
   const ok = safeEqualHex(row.codeHash, hashCode(code, identifier, purpose));
   if (!ok) {
-    const updated = await db.otpCode.update({
-      where: { id: row.id },
-      data: { attempts: { increment: 1 }, ...(row.attempts + 1 >= OTP_MAX_ATTEMPTS ? { consumedAt: new Date() } : {}) },
+    // Check and increment in ONE statement. Reading `attempts` and then incrementing would let
+    // parallel wrong guesses all pass the check before any of them counted.
+    const counted = await db.otpCode.updateMany({
+      where: { id: row.id, consumedAt: null, attempts: { lt: OTP_MAX_ATTEMPTS } },
+      data: { attempts: { increment: 1 } },
     });
-    const left = OTP_MAX_ATTEMPTS - updated.attempts;
-    throw new OtpError(left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? "" : "s"} left.` : "Too many incorrect attempts. Request a new code.", 400);
+    if (counted.count === 0) throw new OtpError("Too many incorrect attempts. Request a new code.", 429, undefined, "INCORRECT");
+    const { attempts } = await db.otpCode.findUniqueOrThrow({ where: { id: row.id }, select: { attempts: true } });
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      await db.otpCode.updateMany({ where: { id: row.id, consumedAt: null }, data: { consumedAt: new Date() } });
+    }
+    const left = OTP_MAX_ATTEMPTS - attempts;
+    throw new OtpError(left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? "" : "s"} left.` : "Too many incorrect attempts. Request a new code.", 400, undefined, "INCORRECT");
   }
 
-  // Atomic consume: guards against two parallel requests using the same code.
+  // Atomic consume: guards against two parallel requests using the same code, and against a
+  // correct guess landing after parallel wrong guesses have used up the attempts.
   const consumed = await db.otpCode.updateMany({
-    where: { id: row.id, consumedAt: null },
+    where: { id: row.id, consumedAt: null, attempts: { lt: OTP_MAX_ATTEMPTS } },
     data: { consumedAt: new Date() },
   });
-  if (consumed.count !== 1) throw new OtpError("This code was already used.", 400);
+  if (consumed.count !== 1) throw new OtpError("This code is no longer valid. Request a new one.", 400);
 }

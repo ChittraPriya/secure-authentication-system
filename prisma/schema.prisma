@@ -18,6 +18,14 @@ model User {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
+  /// Written on every sign-in. The write also takes a row lock, so concurrent sign-ins
+  /// for one user run one after another (see src/lib/session-store.ts).
+  lastLoginAt DateTime?
+
+  /// Account-level lockout: wrong codes across every code, reissue and linked contact.
+  failedOtpAttempts Int       @default(0)
+  otpLockedUntil    DateTime?
+
   sessions Session[]
   passkeys Passkey[]
   events   SecurityEvent[]
@@ -39,6 +47,7 @@ model OtpCode {
 }
 
 /// Server-side sessions. A user may have at most ONE row with revokedAt = null.
+/// Enforced by the partial unique index in prisma/constraints.sql (Prisma can't express it here).
 model Session {
   id            String    @id @default(cuid())
   userId        String

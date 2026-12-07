@@ -11,7 +11,8 @@ export type SecurityEventType =
   | "LOGOUT"
   | "PROFILE_UPDATED"
   | "CONTACT_ADDED"
-  | "PASSKEY_RENAMED";
+  | "PASSKEY_RENAMED"
+  | "ACCOUNT_LOCKED";
 
 export async function logEvent(userId: string, type: SecurityEventType, req?: Request, detail?: string) {
   await db.securityEvent.create({
